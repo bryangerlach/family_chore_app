@@ -1,0 +1,19 @@
+# Example Caddy reverse proxy for Family Chores.
+# Replace chores.example.com with your own hostname (DNS pointing at your server).
+# Caddy obtains and renews HTTPS certificates automatically.
+
+chores.example.com {
+    # Let Django know the original request came over HTTPS.
+    reverse_proxy 127.0.0.1:8000 {
+        header_up X-Forwarded-Proto {scheme}
+        header_up X-Forwarded-For {remote_host}
+    }
+
+    # Optional extra layer: HTTP Basic Auth at the proxy, on top of the app's
+    # Family Access passcode screen.
+    # 1. Generate a hash:  caddy hash-password
+    # 2. Uncomment and replace the hash below:
+    # basic_auth {
+    #     family $2a$14$REPLACE_WITH_YOUR_BCRYPT_HASH
+    # }
+}

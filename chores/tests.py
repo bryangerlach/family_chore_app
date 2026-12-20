@@ -15,7 +15,8 @@ from chores.models import (
     StarLedger,
     ArcadeHighScore,
     SightWord,
-    SpellingWord
+    SpellingWord,
+    FamilySettings
 )
 import json
 
@@ -23,8 +24,12 @@ class QuizAttemptTestCase(TestCase):
     def setUp(self):
         self.client = Client()
         self.parent = Profile.objects.create(name="Dad", user_type="parent")
-        self.child = Profile.objects.create(name="Leo", user_type="child")
-        
+        self.child = Profile.objects.create(name="Leo", user_type="child", pin="4321")
+
+        session = self.client.session
+        session['child_profile_id'] = self.child.id
+        session.save()
+
         self.question = QuizQuestion.objects.create(
             child=self.child,
             question_type="math",
@@ -148,8 +153,12 @@ class RewardApprovalWorkflowTestCase(TestCase):
 class CoinStoreAndLedgerTestCase(TestCase):
     def setUp(self):
         self.client = Client()
-        self.child = Profile.objects.create(name="Eli", user_type="child")
-        
+        self.child = Profile.objects.create(name="Eli", user_type="child", pin="2468")
+
+        session = self.client.session
+        session['child_profile_id'] = self.child.id
+        session.save()
+
         CoinLedger.objects.create(child=self.child, amount=50, reason="Initial Bank")
         self.store_item = CoinStoreItem.objects.create(title="1 Star Point", coin_cost=15, star_value_granted=1)
 
@@ -507,3 +516,182 @@ class SpellingWordMasteryTestCase(TestCase):
 
         self.assertRedirects(response, reverse('parent_login'), fetch_redirect_response=False)
         self.assertEqual(SpellingWord.objects.get(child=self.child, word='said').correct_count, 6)
+
+
+class FamilyPasscodeGateTestCase(TestCase):
+    def setUp(self):
+        self.client = Client()
+        self.settings_obj = FamilySettings.load()
+        self.settings_obj.set_passcode('family2468')
+
+    def test_profile_list_is_hidden_until_family_passcode_entered(self):
+        response = self.client.get(reverse('profile_list'))
+        self.assertRedirects(
+            response,
+            f"{reverse('family_login')}?next={reverse('profile_list')}",
+            fetch_redirect_response=False,
+        )
+
+    def test_family_login_rejects_wrong_passcode(self):
+        response = self.client.post(reverse('family_login'), {'passcode': 'wrong'})
+        self.assertEqual(response.status_code, 200)
+        self.assertContains(response, 'Incorrect passcode')
+
+        response = self.client.get(reverse('profile_list'))
+        self.assertEqual(response.status_code, 302)
+
+    def test_family_login_accepts_correct_passcode(self):
+        response = self.client.post(reverse('family_login'), {'passcode': 'family2468'})
+        self.assertRedirects(response, reverse('profile_list'), fetch_redirect_response=False)
+
+        response = self.client.get(reverse('profile_list'))
+        self.assertEqual(response.status_code, 200)
+
+    def test_changing_passcode_invalidates_existing_session(self):
+        self.client.post(reverse('family_login'), {'passcode': 'family2468'})
+        self.settings_obj.set_passcode('newpass9999')
+
+        response = self.client.get(reverse('profile_list'))
+        self.assertEqual(response.status_code, 302)
+
+    def test_family_logout_locks_app_again(self):
+        self.client.post(reverse('family_login'), {'passcode': 'family2468'})
+        response = self.client.get(reverse('family_logout'))
+        self.assertRedirects(response, reverse('family_login'), fetch_redirect_response=False)
+
+        response = self.client.get(reverse('profile_list'))
+        self.assertEqual(response.status_code, 302)
+
+    def test_passcode_is_hashed_not_stored_plaintext(self):
+        self.assertNotIn('family2468', self.settings_obj.passcode_hash)
+        self.assertTrue(self.settings_obj.check_passcode('family2468'))
+
+
+class ChildPinLoginTestCase(TestCase):
+    def setUp(self):
+        self.client = Client()
+        self.child = Profile.objects.create(name="Leo", user_type="child", pin="4321")
+        self.other_child = Profile.objects.create(name="Mia", user_type="child", pin="8765")
+
+    def test_child_dashboard_requires_child_login(self):
+        response = self.client.get(reverse('child_dashboard', args=[self.child.id]))
+        self.assertRedirects(
+            response,
+            reverse('child_login', args=[self.child.id]),
+            fetch_redirect_response=False,
+        )
+
+    def test_child_without_pin_is_blocked(self):
+        pinless = Profile.objects.create(name="New Kid", user_type="child")
+        response = self.client.get(reverse('child_dashboard', args=[pinless.id]))
+        self.assertRedirects(
+            response,
+            reverse('child_login', args=[pinless.id]),
+            fetch_redirect_response=False,
+        )
+
+        login_page = self.client.get(reverse('child_login', args=[pinless.id]))
+        self.assertContains(login_page, "Ask a parent to set one")
+        response = self.client.post(reverse('child_login', args=[pinless.id]), {'pin': '1234'})
+        self.assertEqual(response.status_code, 200)
+        self.assertNotIn('child_profile_id', self.client.session)
+
+    def test_child_login_with_correct_pin_opens_dashboard(self):
+        response = self.client.post(reverse('child_login', args=[self.child.id]), {'pin': '4321'})
+        self.assertRedirects(
+            response,
+            reverse('child_dashboard', args=[self.child.id]),
+            fetch_redirect_response=False,
+        )
+
+        response = self.client.get(reverse('child_dashboard', args=[self.child.id]))
+        self.assertEqual(response.status_code, 200)
+        self.assertContains(response, self.child.name)
+
+    def test_child_login_with_wrong_pin_stays_out(self):
+        response = self.client.post(reverse('child_login', args=[self.child.id]), {'pin': '0000'})
+        self.assertEqual(response.status_code, 200)
+        self.assertContains(response, 'Incorrect PIN')
+        self.assertNotIn('child_profile_id', self.client.session)
+
+    def test_child_cannot_open_sibling_dashboard(self):
+        self.client.post(reverse('child_login', args=[self.child.id]), {'pin': '4321'})
+
+        response = self.client.get(reverse('child_dashboard', args=[self.other_child.id]))
+        self.assertRedirects(
+            response,
+            reverse('child_login', args=[self.other_child.id]),
+            fetch_redirect_response=False,
+        )
+
+    def test_child_logout_relocks_profile(self):
+        self.client.post(reverse('child_login', args=[self.child.id]), {'pin': '4321'})
+        response = self.client.get(reverse('child_logout'))
+        self.assertRedirects(response, reverse('profile_list'), fetch_redirect_response=False)
+
+        response = self.client.get(reverse('child_dashboard', args=[self.child.id]))
+        self.assertRedirects(
+            response,
+            reverse('child_login', args=[self.child.id]),
+            fetch_redirect_response=False,
+        )
+
+    def test_parent_can_view_child_dashboard_without_child_pin(self):
+        session = self.client.session
+        session['is_parent_authenticated'] = True
+        session.save()
+
+        response = self.client.get(reverse('child_dashboard', args=[self.child.id]))
+        self.assertEqual(response.status_code, 200)
+
+    def test_parent_can_set_and_change_child_pin(self):
+        session = self.client.session
+        session['is_parent_authenticated'] = True
+        session.save()
+
+        pinless = Profile.objects.create(name="New Kid", user_type="child")
+        response = self.client.post(reverse('update_profile_pin', args=[pinless.id]), {'pin': '1357'})
+        self.assertRedirects(response, reverse('management_hub'), fetch_redirect_response=False)
+        pinless.refresh_from_db()
+        self.assertEqual(pinless.pin, '1357')
+
+        # Invalid PINs are rejected.
+        self.client.post(reverse('update_profile_pin', args=[pinless.id]), {'pin': '12ab'})
+        pinless.refresh_from_db()
+        self.assertEqual(pinless.pin, '1357')
+
+    def test_child_cannot_change_pins_or_family_passcode(self):
+        self.client.post(reverse('child_login', args=[self.child.id]), {'pin': '4321'})
+
+        response = self.client.post(reverse('update_profile_pin', args=[self.other_child.id]), {'pin': '1111'})
+        self.assertRedirects(response, reverse('parent_login'), fetch_redirect_response=False)
+        self.other_child.refresh_from_db()
+        self.assertEqual(self.other_child.pin, '8765')
+
+        response = self.client.post(reverse('set_family_passcode'), {'passcode': 'hacked'})
+        self.assertRedirects(response, reverse('parent_login'), fetch_redirect_response=False)
+        self.assertFalse(FamilySettings.load().has_passcode)
+
+    def test_repeated_wrong_pins_get_locked_out(self):
+        url = reverse('child_login', args=[self.child.id])
+        for _ in range(5):
+            self.client.post(url, {'pin': '0000'})
+
+        response = self.client.post(url, {'pin': '4321'})
+        self.assertEqual(response.status_code, 200)
+        self.assertContains(response, 'Too many incorrect tries')
+        self.assertNotIn('child_profile_id', self.client.session)
+
+    def test_parent_can_set_family_passcode_from_management_hub(self):
+        session = self.client.session
+        session['is_parent_authenticated'] = True
+        session.save()
+
+        response = self.client.post(reverse('set_family_passcode'), {'passcode': 'family2468'})
+        self.assertRedirects(response, reverse('management_hub'), fetch_redirect_response=False)
+        settings_obj = FamilySettings.load()
+        self.assertTrue(settings_obj.has_passcode)
+        self.assertTrue(settings_obj.check_passcode('family2468'))
+        # The parent who set it stays signed in.
+        response = self.client.get(reverse('management_hub'))
+        self.assertEqual(response.status_code, 200)

@@ -24,10 +24,31 @@ BASE_DIR = Path(__file__).resolve().parent.parent
 SECRET_KEY = os.environ.get('SECRET_KEY','django-insecure-u1vsxtn_p32(c+whuz#iev3kfw1)h5@r6)_v)f*dzjp2avu*v+')
 
 # SECURITY WARNING: don't run with debug turned on in production!
-DEBUG = os.environ.get('DEBUG',True)
+def _env_bool(name, default=False):
+    value = os.environ.get(name)
+    if value is None:
+        return default
+    return value.strip().lower() in ('1', 'true', 'yes', 'on')
 
-ALLOWED_HOSTS = ['*']
-CSRF_TRUSTED_ORIGINS = os.getenv('CSRF_TRUSTED_ORIGINS', '').split()
+
+def _env_list(name, default=''):
+    return [item for item in os.environ.get(name, default).replace(',', ' ').split() if item]
+
+
+DEBUG = _env_bool('DEBUG', True)
+
+ALLOWED_HOSTS = _env_list('ALLOWED_HOSTS', '*')
+CSRF_TRUSTED_ORIGINS = _env_list('CSRF_TRUSTED_ORIGINS', '')
+
+# Reverse proxy / HTTPS settings
+SECURE_PROXY_SSL_HEADER = ('HTTP_X_FORWARDED_PROTO', 'https')
+USE_X_FORWARDED_HOST = _env_bool('USE_X_FORWARDED_HOST', True)
+SESSION_COOKIE_HTTPONLY = True
+SESSION_COOKIE_SAMESITE = 'Lax'
+CSRF_COOKIE_SAMESITE = 'Lax'
+SESSION_COOKIE_SECURE = _env_bool('SESSION_COOKIE_SECURE', False)
+CSRF_COOKIE_SECURE = _env_bool('CSRF_COOKIE_SECURE', False)
+SECURE_SSL_REDIRECT = _env_bool('SECURE_SSL_REDIRECT', False)
 
 # Application definition
 
@@ -48,6 +69,7 @@ MIDDLEWARE = [
     'django.middleware.csrf.CsrfViewMiddleware',
     'django.contrib.auth.middleware.AuthenticationMiddleware',
     'django.contrib.messages.middleware.MessageMiddleware',
+    'chores.middleware.FamilyGateMiddleware',
     'django.middleware.clickjacking.XFrameOptionsMiddleware',
 ]
 

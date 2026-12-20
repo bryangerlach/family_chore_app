@@ -1,0 +1,31 @@
+# Example Nginx reverse proxy for Family Chores.
+# Replace chores.example.com with your own hostname and point the certificate
+# paths at your TLS certificate (for example from certbot).
+
+server {
+    listen 80;
+    server_name chores.example.com;
+    return 301 https://$host$request_uri;
+}
+
+server {
+    listen 443 ssl http2;
+    server_name chores.example.com;
+
+    ssl_certificate     /etc/letsencrypt/live/chores.example.com/fullchain.pem;
+    ssl_certificate_key /etc/letsencrypt/live/chores.example.com/privkey.pem;
+
+    # Optional extra layer: HTTP Basic Auth at the proxy, on top of the app's
+    # Family Access passcode screen.
+    # Create the password file with:  htpasswd -c /etc/nginx/.htpasswd family
+    # auth_basic "Family Chores";
+    # auth_basic_user_file /etc/nginx/.htpasswd;
+
+    location / {
+        proxy_pass http://127.0.0.1:8000;
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+    }
+}

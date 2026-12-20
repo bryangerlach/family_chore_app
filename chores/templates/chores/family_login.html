@@ -1,0 +1,30 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Family Access</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+</head>
+<body class="bg-slate-900 min-h-screen flex flex-col justify-center items-center text-slate-100 p-4">
+    <div class="max-w-md w-full bg-slate-800 border border-slate-700 rounded-2xl shadow-xl p-8 text-center">
+        <h2 class="text-3xl font-bold mb-2 text-emerald-400">🏠 Family Access</h2>
+        <p class="text-slate-400 mb-6 text-sm">Enter the family passcode to open the app.</p>
+
+        {% if error %}
+            <div class="bg-red-900/50 border border-red-500 text-red-200 text-sm p-3 rounded-lg mb-4">
+                {{ error }}
+            </div>
+        {% endif %}
+
+        <form action="{% url 'family_login' %}" method="POST" class="space-y-4">
+            {% csrf_token %}
+            {% if next %}<input type="hidden" name="next" value="{{ next }}">{% endif %}
+            <input type="password" name="passcode" placeholder="Family passcode" autofocus required autocomplete="current-password" class="w-full text-center tracking-widest text-2xl bg-slate-700 border border-slate-600 rounded-xl px-4 py-3 text-white focus:outline-none focus:border-emerald-500">
+            <button type="submit" class="w-full bg-emerald-500 hover:bg-emerald-600 text-slate-950 font-bold py-3 rounded-xl shadow transition text-lg">
+                Unlock App
+            </button>
+        </form>
+    </div>
+</body>
+</html>

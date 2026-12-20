@@ -6,8 +6,12 @@ from . import views
 urlpatterns = [
     # General / Profile Selection
     path('', views.profile_list, name='profile_list'),
+    path('family/login/', views.family_login, name='family_login'),
+    path('family/logout/', views.family_logout, name='family_logout'),
 
     # --- Child Gamification Portals ---
+    path('child/<int:profile_id>/login/', views.child_login, name='child_login'),
+    path('child/logout/', views.child_logout, name='child_logout'),
     path('child/<int:profile_id>/', views.child_dashboard, name='child_dashboard'),
     path('child/<int:profile_id>/history/', views.child_star_history, name='child_star_history'),
     path('child/<int:profile_id>/quiz/', views.quiz_hub, name='quiz_hub'),
@@ -38,6 +42,8 @@ urlpatterns = [
     
     # Profiles
     path('parent/add-profile/', views.add_profile, name='add_profile'),
+    path('parent/profile/<int:profile_id>/pin/', views.update_profile_pin, name='update_profile_pin'),
+    path('parent/family-passcode/', views.set_family_passcode, name='set_family_passcode'),
     path('profile/delete/<int:profile_id>/', views.delete_profile, name='delete_profile'),
 
     # Tasks Management

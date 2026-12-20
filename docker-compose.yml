@@ -14,3 +14,9 @@ services:
     environment:
       - DEBUG=False
       - SECRET_KEY=django-insecure-change-this-to-a-secure-random-key-in-production
+      # Set these when serving through a reverse proxy over HTTPS:
+      # - ALLOWED_HOSTS=chores.example.com
+      # - CSRF_TRUSTED_ORIGINS=https://chores.example.com
+      # - SESSION_COOKIE_SECURE=True
+      # - CSRF_COOKIE_SECURE=True
+      # - SECURE_SSL_REDIRECT=True

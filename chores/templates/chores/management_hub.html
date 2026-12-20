@@ -494,13 +494,14 @@
             </summary>
             
             <div class="mt-4 pt-4 border-t border-slate-700">
-                <form action="{% url 'add_profile' %}" method="POST" class="flex flex-col sm:flex-row gap-3 mb-6 items-stretch sm:items-center">
+                <form action="{% url 'add_profile' %}" method="POST" class="flex flex-col sm:flex-row flex-wrap gap-3 mb-6 items-stretch sm:items-center">
                     {% csrf_token %}
                     <div class="flex gap-2">
                         <input type="text" name="emoji" value="👦" maxlength="5" title="Emoji" class="w-16 text-center bg-slate-700 border border-slate-600 rounded-xl py-3 text-white text-xl focus:outline-none focus:border-blue-500">
                         <input type="text" name="name" placeholder="Name" required class="bg-slate-700 border border-slate-600 rounded-xl px-4 py-3 text-white flex-grow focus:outline-none focus:border-blue-500 text-sm">
                     </div>
                     <div class="flex gap-2">
+                        <input type="password" name="pin" inputmode="numeric" pattern="[0-9]{4}" maxlength="4" placeholder="4-digit PIN" required title="Exactly 4 digits" class="w-32 bg-slate-700 border border-slate-600 rounded-xl px-3 py-3 text-white focus:outline-none focus:border-blue-500 text-sm">
                         <select name="user_type" class="bg-slate-700 border border-slate-600 rounded-xl px-4 py-3 text-white focus:outline-none focus:border-blue-500 text-sm flex-grow">
                             <option value="child">Child</option>
                             <option value="parent">Parent</option>
@@ -509,15 +510,52 @@
                     </div>
                 </form>
 
-                <div class="flex flex-wrap gap-2">
+                <div class="space-y-2">
                     {% for p in profiles %}
-                        <span class="bg-slate-700/80 border border-slate-600 px-3.5 py-2 rounded-xl text-sm flex items-center gap-2">
-                            <span>{{ p.emoji }}</span> {{ p.name }} <span class="text-xs text-slate-400">({{ p.user_type }})</span>
-                        </span>
+                        <div class="bg-slate-700/80 border border-slate-600 px-3.5 py-2.5 rounded-xl text-sm flex flex-col sm:flex-row sm:items-center gap-2">
+                            <span class="flex items-center gap-2 flex-grow flex-wrap">
+                                <span>{{ p.emoji }}</span>
+                                <span class="font-semibold">{{ p.name }}</span>
+                                <span class="text-xs text-slate-400">({{ p.user_type }})</span>
+                                {% if p.pin %}
+                                    <span class="text-[11px] px-2 py-0.5 rounded-full bg-emerald-500/20 text-emerald-300 border border-emerald-500/30">PIN set</span>
+                                {% else %}
+                                    <span class="text-[11px] px-2 py-0.5 rounded-full bg-amber-500/20 text-amber-300 border border-amber-500/30">No PIN — cannot sign in yet</span>
+                                {% endif %}
+                            </span>
+                            <form action="{% url 'update_profile_pin' p.id %}" method="POST" class="flex items-center gap-2">
+                                {% csrf_token %}
+                                <input type="password" name="pin" inputmode="numeric" pattern="[0-9]{4}" maxlength="4" placeholder="New 4-digit PIN" required title="Exactly 4 digits" class="w-36 bg-slate-700 border border-slate-600 rounded-lg px-2 py-1.5 text-white text-xs focus:outline-none focus:border-blue-500">
+                                <button type="submit" class="bg-slate-600 hover:bg-slate-500 text-slate-100 font-bold px-3 py-1.5 rounded-lg text-xs transition">Set PIN</button>
+                            </form>
+                        </div>
                     {% empty %}
                         <p class="text-slate-400 text-sm">No profiles created yet.</p>
                     {% endfor %}
                 </div>
+            </div>
+        </details>
+
+            <!-- FAMILY ACCESS PASSCODE -->
+        <details id="familyAccessSection" class="bg-slate-800 border border-slate-700 rounded-3xl p-6 shadow-xl group">
+            <summary class="text-lg sm:text-xl font-semibold text-emerald-400 cursor-pointer list-none flex justify-between items-center">
+                <span>🔐 Family Access</span>
+                <span class="text-slate-400 group-open:rotate-180 transition-transform text-sm font-normal">▼ </span>
+            </summary>
+
+            <div class="mt-4 pt-4 border-t border-slate-700 space-y-4">
+                <p class="text-xs text-slate-400">
+                    When a family passcode is set, everyone must enter it before the profile list is shown.
+                    This keeps the whole app hidden from the internet. Each child profile also has its own PIN.
+                </p>
+                <p class="text-xs font-bold {% if family_settings.has_passcode %}text-emerald-300{% else %}text-amber-300{% endif %}">
+                    {% if family_settings.has_passcode %}Family passcode is set.{% else %}No family passcode set yet — the app is open without the family gate.{% endif %}
+                </p>
+                <form action="{% url 'set_family_passcode' %}" method="POST" class="flex flex-col sm:flex-row gap-3">
+                    {% csrf_token %}
+                    <input type="password" name="passcode" minlength="4" maxlength="64" placeholder="{% if family_settings.has_passcode %}New family passcode{% else %}Set a family passcode{% endif %}" required autocomplete="new-password" class="bg-slate-700 border border-slate-600 rounded-xl px-4 py-3 text-white flex-grow focus:outline-none focus:border-emerald-500 text-sm">
+                    <button type="submit" class="bg-emerald-600 hover:bg-emerald-500 text-white font-bold px-5 py-3 rounded-xl text-sm shadow">Save Passcode</button>
+                </form>
             </div>
         </details>
 

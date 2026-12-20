@@ -1,4 +1,6 @@
+import hashlib
 from django.db import models
+from django.contrib.auth.hashers import check_password, make_password
 from django.contrib.auth.models import User
 from django.utils import timezone
 
@@ -313,3 +315,43 @@ class SpellingWord(models.Model):
 
     def __str__(self):
         return f"{self.child.name}: {self.word}"
+
+
+# ==========================================
+#  FAMILY ACCESS
+# ==========================================
+
+class FamilySettings(models.Model):
+    """Single row of household-wide settings, including the shared app passcode."""
+
+    passcode_hash = models.CharField(max_length=255, blank=True, default='')
+    updated_at = models.DateTimeField(auto_now=True)
+
+    @classmethod
+    def load(cls):
+        settings_obj, _ = cls.objects.get_or_create(pk=1)
+        return settings_obj
+
+    @classmethod
+    def get_settings(cls):
+        return cls.objects.filter(pk=1).first()
+
+    @property
+    def has_passcode(self):
+        return bool(self.passcode_hash)
+
+    def set_passcode(self, raw_passcode):
+        self.passcode_hash = make_password(raw_passcode)
+        self.save()
+
+    def check_passcode(self, raw_passcode):
+        return self.has_passcode and check_password(raw_passcode, self.passcode_hash)
+
+    def session_token(self):
+        """Changes whenever the passcode changes, invalidating older sessions."""
+        if not self.passcode_hash:
+            return ''
+        return hashlib.sha256(self.passcode_hash.encode('utf-8')).hexdigest()
+
+    def __str__(self):
+        return "Family settings (passcode set)" if self.has_passcode else "Family settings (no passcode)"

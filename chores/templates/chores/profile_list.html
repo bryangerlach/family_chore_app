@@ -30,10 +30,15 @@
             {% endfor %}
         </div>
 
-        <div class="pt-6 border-t border-slate-700">
+        <div class="pt-6 border-t border-slate-700 flex items-center justify-center gap-4 flex-wrap">
             <a href="{% url 'parent_dashboard' %}" class="inline-block text-base font-medium text-slate-400 hover:text-amber-400 transition py-2 px-4">
                 🔒 Parent / Admin Dashboard
             </a>
+            {% if family_gate_enabled %}
+            <a href="{% url 'family_logout' %}" class="inline-block text-base font-medium text-slate-400 hover:text-rose-400 transition py-2 px-4">
+                🔒 Lock App
+            </a>
+            {% endif %}
         </div>
     </div>
     <script>

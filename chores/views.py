@@ -1,6 +1,9 @@
 from datetime import timedelta, datetime
+from functools import wraps
 import csv
 import io
+import secrets
+import time
 import urllib.request
 import random
 import json
@@ -8,6 +11,7 @@ from collections import defaultdict
 from django.shortcuts import render, redirect, get_object_or_404
 from django.urls import reverse
 from django.utils import timezone
+from django.utils.http import url_has_allowed_host_and_scheme
 from django.db import IntegrityError
 from django.db.models import F
 from django.http import JsonResponse
@@ -16,7 +20,7 @@ from .models import (
     Profile, Task, DailyTaskStatus, Reward, RedemptionLog, 
     CoinLedger, QuizQuestion, QuizAttempt, CoinStoreItem, 
     QuizWrongAttempt, StarLedger, ArcadeHighScore, VirtualPet, 
-    ParentNotificationConfig, SightWord, SpellingWord
+    ParentNotificationConfig, SightWord, SpellingWord, FamilySettings
 )
 from .utils import send_notification
 from django.contrib import messages
@@ -25,18 +29,193 @@ from django.http import HttpResponse, Http404
 
 
 # ==========================================
+# AUTH HELPERS
+# ==========================================
+
+LOGIN_MAX_ATTEMPTS = 5
+LOGIN_LOCKOUT_SECONDS = 300
+
+
+def _clean_pin(value):
+    return (value or '').strip()
+
+
+def _is_valid_pin(pin):
+    return len(pin) == 4 and pin.isdigit()
+
+
+def _parent_authenticated(request):
+    return bool(request.session.get('is_parent_authenticated'))
+
+
+def _child_authenticated_for(request, profile_id):
+    try:
+        return int(request.session.get('child_profile_id')) == int(profile_id)
+    except (TypeError, ValueError):
+        return False
+
+
+def _can_access_child(request, profile_id):
+    return _parent_authenticated(request) or _child_authenticated_for(request, profile_id)
+
+
+def child_access_required(view_func):
+    """Allow a parent, or the signed-in child whose profile is being accessed."""
+
+    @wraps(view_func)
+    def wrapper(request, *args, **kwargs):
+        profile_id = kwargs.get('profile_id')
+        if profile_id is None:
+            return redirect('profile_list')
+        if _can_access_child(request, profile_id):
+            return view_func(request, *args, **kwargs)
+        return redirect('child_login', profile_id=profile_id)
+
+    return wrapper
+
+
+def _login_locked(request, session_key):
+    data = request.session.get(session_key) or {}
+    locked_until = data.get('locked_until', 0)
+    if locked_until and time.time() < locked_until:
+        return True, max(1, int(locked_until - time.time()))
+    if locked_until:
+        request.session.pop(session_key, None)
+    return False, 0
+
+
+def _record_login_failure(request, session_key):
+    data = request.session.get(session_key) or {}
+    attempts = data.get('attempts', 0) + 1
+    locked_until = 0
+    if attempts >= LOGIN_MAX_ATTEMPTS:
+        locked_until = time.time() + LOGIN_LOCKOUT_SECONDS
+        attempts = 0
+    request.session[session_key] = {
+        'attempts': attempts,
+        'locked_until': locked_until,
+    }
+
+
+def _clear_login_failures(request, session_key):
+    request.session.pop(session_key, None)
+
+
+def _profile_matches_pin(profile, entered_pin):
+    if not entered_pin or not profile.pin:
+        return False
+    return secrets.compare_digest(str(profile.pin), entered_pin)
+
+
+def _find_profile_by_pin(user_type, entered_pin):
+    if not entered_pin:
+        return None
+    profiles = Profile.objects.filter(user_type=user_type).exclude(pin__isnull=True).exclude(pin='')
+    for profile in profiles:
+        if _profile_matches_pin(profile, entered_pin):
+            return profile
+    return None
+
+
+# ==========================================
 # CORE & PUBLIC VIEWS
 # ==========================================
 
 def profile_list(request):
     profiles = Profile.objects.all()
-    return render(request, 'chores/profile_list.html', {'profiles': profiles})
+    family_settings = FamilySettings.get_settings()
+    return render(request, 'chores/profile_list.html', {
+        'profiles': profiles,
+        'family_gate_enabled': bool(family_settings and family_settings.has_passcode),
+    })
+
+
+def family_login(request):
+    family_settings = FamilySettings.load()
+    if not family_settings.has_passcode:
+        return redirect('profile_list')
+
+    error = None
+    next_url = request.POST.get('next') or request.GET.get('next') or ''
+
+    if request.method == 'POST':
+        locked, remaining = _login_locked(request, 'family_login_failures')
+        entered_passcode = (request.POST.get('passcode') or '').strip()
+        if locked:
+            error = f"Too many incorrect tries. Try again in {remaining} seconds."
+        elif entered_passcode and family_settings.check_passcode(entered_passcode):
+            _clear_login_failures(request, 'family_login_failures')
+            request.session.cycle_key()
+            request.session['is_family_authenticated'] = True
+            request.session['family_auth_token'] = family_settings.session_token()
+            if next_url and url_has_allowed_host_and_scheme(
+                next_url,
+                allowed_hosts={request.get_host()},
+                require_https=request.is_secure(),
+            ):
+                return redirect(next_url)
+            return redirect('profile_list')
+        else:
+            _record_login_failure(request, 'family_login_failures')
+            error = "Incorrect passcode. Try again."
+
+    return render(request, 'chores/family_login.html', {
+        'error': error,
+        'next': next_url,
+    })
+
+
+def family_logout(request):
+    request.session.flush()
+    return redirect('family_login')
+
+
+def child_login(request, profile_id):
+    profile = get_object_or_404(Profile, id=profile_id, user_type='child')
+
+    if request.method == 'GET' and _child_authenticated_for(request, profile.id):
+        return redirect('child_dashboard', profile_id=profile.id)
+
+    if not profile.pin:
+        return render(request, 'chores/child_login.html', {
+            'profile': profile,
+            'has_pin': False,
+            'error': "This profile doesn't have a PIN yet. Ask a parent to set one in Manage Profiles.",
+        })
+
+    error = None
+    throttle_key = f'child_login_failures_{profile.id}'
+    if request.method == 'POST':
+        locked, remaining = _login_locked(request, throttle_key)
+        entered_pin = _clean_pin(request.POST.get('pin', ''))
+        if locked:
+            error = f"Too many incorrect tries. Try again in {remaining} seconds."
+        elif _profile_matches_pin(profile, entered_pin):
+            _clear_login_failures(request, throttle_key)
+            request.session.cycle_key()
+            request.session['child_profile_id'] = profile.id
+            return redirect('child_dashboard', profile_id=profile.id)
+        else:
+            _record_login_failure(request, throttle_key)
+            error = "Incorrect PIN. Try again."
+
+    return render(request, 'chores/child_login.html', {
+        'profile': profile,
+        'has_pin': True,
+        'error': error,
+    })
+
+
+def child_logout(request):
+    request.session.pop('child_profile_id', None)
+    return redirect('profile_list')
 
 
 # ==========================================
 # CHILD PORTALS & GAMIFICATION
 # ==========================================
 
+@child_access_required
 def child_dashboard(request, profile_id):
     profile = get_object_or_404(Profile, id=profile_id, user_type='child')
     today = timezone.localdate()
@@ -97,6 +276,7 @@ def child_dashboard(request, profile_id):
     })
 
 
+@child_access_required
 def update_child_emoji(request, profile_id):
     profile = get_object_or_404(Profile, id=profile_id, user_type='child')
     if request.method == 'POST':
@@ -109,6 +289,8 @@ def update_child_emoji(request, profile_id):
 
 def request_approval(request, task_status_id):
     task_status = get_object_or_404(DailyTaskStatus, id=task_status_id)
+    if not _can_access_child(request, task_status.child_id):
+        return redirect('child_login', profile_id=task_status.child_id)
     if task_status.status == 'pending':
         task_status.status = 'waiting'
         task_status.save()
@@ -122,6 +304,7 @@ def request_approval(request, task_status_id):
     return redirect('child_dashboard', profile_id=task_status.child.id)
 
 
+@child_access_required
 def redeem_reward(request, profile_id, reward_id):
     child = get_object_or_404(Profile, id=profile_id, user_type='child')
     reward = get_object_or_404(Reward, id=reward_id)
@@ -216,6 +399,7 @@ def adjust_child_coins(request, child_id):
             
     return redirect('parent_dashboard')
 
+@child_access_required
 def quiz_hub(request, profile_id):
     profile = get_object_or_404(Profile, id=profile_id, user_type='child')
     
@@ -262,6 +446,7 @@ def quiz_hub(request, profile_id):
     })
 
 
+@child_access_required
 def submit_quiz(request, profile_id, question_id):
     profile = get_object_or_404(Profile, id=profile_id, user_type='child')
     question = get_object_or_404(QuizQuestion, id=question_id)
@@ -311,6 +496,7 @@ def submit_quiz(request, profile_id, question_id):
     return redirect('quiz_hub', profile_id=profile.id)
 
 
+@child_access_required
 def coin_store(request, profile_id):
     profile = get_object_or_404(Profile, id=profile_id, user_type='child')
     items = CoinStoreItem.objects.all()
@@ -324,6 +510,7 @@ def coin_store(request, profile_id):
     })
 
 
+@child_access_required
 def buy_coin_item(request, profile_id, item_id):
     profile = get_object_or_404(Profile, id=profile_id, user_type='child')
     item = get_object_or_404(CoinStoreItem, id=item_id)
@@ -355,17 +542,24 @@ def buy_coin_item(request, profile_id, item_id):
 
 def parent_login(request):
     error = None
+    throttle_key = 'parent_login_failures'
     if request.method == 'POST':
-        entered_pin = request.POST.get('pin')
-        parent_profile = Profile.objects.filter(user_type='parent', pin=entered_pin).first()
-        
-        if parent_profile:
-            request.session['is_parent_authenticated'] = True
-            request.session['parent_profile_id'] = parent_profile.id
-            return redirect('parent_dashboard')
+        locked, remaining = _login_locked(request, throttle_key)
+        entered_pin = _clean_pin(request.POST.get('pin', ''))
+        if locked:
+            error = f"Too many incorrect tries. Try again in {remaining} seconds."
         else:
-            error = "Incorrect PIN. Try again."
-            
+            parent_profile = _find_profile_by_pin('parent', entered_pin)
+            if parent_profile:
+                _clear_login_failures(request, throttle_key)
+                request.session.cycle_key()
+                request.session['is_parent_authenticated'] = True
+                request.session['parent_profile_id'] = parent_profile.id
+                return redirect('parent_dashboard')
+            else:
+                _record_login_failure(request, throttle_key)
+                error = "Incorrect PIN. Try again."
+
     return render(request, 'chores/parent_login.html', {'error': error})
 
 
@@ -468,10 +662,12 @@ def management_hub(request):
         return redirect('parent_login')
 
     parents = Profile.objects.filter(user_type='parent')
+    family_settings = FamilySettings.load()
         
     return render(request, 'chores/management_hub.html', {
         'tasks': Task.objects.all(),
         'rewards': Reward.objects.all(),
+        'family_settings': family_settings,
         'coin_items': CoinStoreItem.objects.all(),
         'quiz_questions': QuizQuestion.objects.all(),
         'profiles': Profile.objects.all(),
@@ -479,6 +675,7 @@ def management_hub(request):
     })
 
 
+@child_access_required
 def child_star_history(request, profile_id):
     profile = get_object_or_404(Profile, id=profile_id, user_type='child')
     ledgers = StarLedger.objects.filter(child=profile).order_by('-timestamp')
@@ -499,6 +696,7 @@ def child_star_history(request, profile_id):
     })
 
 
+@child_access_required
 def child_coin_history(request, profile_id):   
     child = get_object_or_404(Profile, id=profile_id, user_type='child')
     ledgers = CoinLedger.objects.filter(child=child).order_by('-timestamp')
@@ -530,11 +728,48 @@ def add_profile(request):
     if request.method == 'POST':
         name = request.POST.get('name')
         user_type = request.POST.get('user_type', 'child')
-        pin = request.POST.get('pin', '')
+        pin = _clean_pin(request.POST.get('pin', ''))
         emoji = request.POST.get('emoji', '👦')
-        if name:
+        if name and _is_valid_pin(pin):
             Profile.objects.create(name=name, user_type=user_type, pin=pin, emoji=emoji)
+        elif name:
+            messages.error(request, "PIN must be exactly 4 digits. Profile was not created.")
     return redirect('parent_dashboard')
+
+
+def update_profile_pin(request, profile_id):
+    if not request.session.get('is_parent_authenticated'):
+        return redirect('parent_login')
+
+    profile = get_object_or_404(Profile, id=profile_id)
+    if request.method == 'POST':
+        pin = _clean_pin(request.POST.get('pin', ''))
+        if _is_valid_pin(pin):
+            profile.pin = pin
+            profile.save(update_fields=['pin'])
+            messages.success(request, f"Updated PIN for {profile.name}.")
+        else:
+            messages.error(request, "PIN must be exactly 4 digits.")
+    return redirect('management_hub')
+
+
+def set_family_passcode(request):
+    if not request.session.get('is_parent_authenticated'):
+        return redirect('parent_login')
+
+    if request.method == 'POST':
+        passcode = (request.POST.get('passcode') or '').strip()
+        if len(passcode) < 4:
+            messages.error(request, "Family passcode must be at least 4 characters.")
+            return redirect('management_hub')
+
+        family_settings = FamilySettings.load()
+        family_settings.set_passcode(passcode)
+        # Keep this browser signed in after changing the passcode.
+        request.session['is_family_authenticated'] = True
+        request.session['family_auth_token'] = family_settings.session_token()
+        messages.success(request, "Family passcode updated. Other devices will need to sign in again.")
+    return redirect('management_hub')
 
 
 def delete_profile(request, profile_id):
@@ -896,6 +1131,7 @@ def delete_coin_store_item(request, item_id):
     return redirect('parent_dashboard')
 
 
+@child_access_required
 def arcade_hub(request, profile_id):
     profile = get_object_or_404(Profile, id=profile_id)
     
@@ -910,6 +1146,7 @@ def arcade_hub(request, profile_id):
         'back_url': back_url,
     })
 
+@child_access_required
 def arcade_star_dash(request, profile_id):
     profile = get_object_or_404(Profile, id=profile_id)
     hs = ArcadeHighScore.objects.filter(child=profile, game_key='star_dash').first()
@@ -919,6 +1156,7 @@ def arcade_star_dash(request, profile_id):
         'high_score': hs.score if hs else 0,
     })
 
+@child_access_required
 def arcade_star_catcher(request, profile_id):
     profile = get_object_or_404(Profile, id=profile_id)
     hs = ArcadeHighScore.objects.filter(child=profile, game_key='star_catcher').first()
@@ -929,6 +1167,7 @@ def arcade_star_catcher(request, profile_id):
     })
 
 @require_POST
+@child_access_required
 def arcade_bonus(request, profile_id):
     profile = get_object_or_404(Profile, id=profile_id, user_type='child')
     
@@ -941,6 +1180,7 @@ def arcade_bonus(request, profile_id):
     
     return JsonResponse({'status': 'success', 'new_balance': profile.get_coin_balance()})
 
+@child_access_required
 def arcade_balloon_pop(request, profile_id):
     profile = get_object_or_404(Profile, id=profile_id)
     hs = ArcadeHighScore.objects.filter(child=profile, game_key='balloon_pop').first()
@@ -950,6 +1190,7 @@ def arcade_balloon_pop(request, profile_id):
         'high_score': hs.score if hs else 0,
     })
 
+@child_access_required
 def arcade_jelly_run(request, profile_id):
     profile = get_object_or_404(Profile, id=profile_id)
     hs = ArcadeHighScore.objects.filter(child=profile, game_key='jelly_run').first()
@@ -959,6 +1200,7 @@ def arcade_jelly_run(request, profile_id):
         'high_score': hs.score if hs else 0,
     })
 
+@child_access_required
 def arcade_math_monster(request, profile_id):
     profile = get_object_or_404(Profile, id=profile_id)
     hs = ArcadeHighScore.objects.filter(child=profile, game_key='math_monster').first()
@@ -968,6 +1210,7 @@ def arcade_math_monster(request, profile_id):
         'high_score': hs.score if hs else 0,
     })
 
+@child_access_required
 def arcade_memory_match(request, profile_id):
     profile = get_object_or_404(Profile, id=profile_id)
     
@@ -982,6 +1225,7 @@ def arcade_memory_match(request, profile_id):
     })
 
 @require_POST
+@child_access_required
 def submit_arcade_score(request, profile_id):
     profile = get_object_or_404(Profile, id=profile_id)
     try:
@@ -1033,6 +1277,7 @@ def submit_arcade_score(request, profile_id):
         'new_balance': profile.get_coin_balance()
     })
 
+@child_access_required
 def arcade_high_scores_view(request, profile_id):
     profile = get_object_or_404(Profile, id=profile_id)
     
@@ -1143,6 +1388,7 @@ def parent_arcade_leaderboard(request):
         'leaderboard_data': leaderboard_data,
     })
 
+@child_access_required
 def pet_room_view(request, profile_id):
     profile = get_object_or_404(Profile, id=profile_id, user_type='child')
     pet, created = VirtualPet.objects.get_or_create(child=profile, defaults={'name': 'StarBuddy'})
@@ -1154,6 +1400,7 @@ def pet_room_view(request, profile_id):
     })
 
 @require_POST
+@child_access_required
 def pet_action_feed(request, profile_id):
     profile = get_object_or_404(Profile, id=profile_id, user_type='child')
     pet = get_object_or_404(VirtualPet, child=profile)
@@ -1174,6 +1421,7 @@ def pet_action_feed(request, profile_id):
     })
 
 @require_POST
+@child_access_required
 def pet_action_clean(request, profile_id):
     profile = get_object_or_404(Profile, id=profile_id, user_type='child')
     pet = get_object_or_404(VirtualPet, child=profile)
@@ -1191,6 +1439,7 @@ def pet_action_clean(request, profile_id):
         'experience': pet.experience
     })
 
+@child_access_required
 def arcade_number_runner(request, profile_id):
     profile = get_object_or_404(Profile, id=profile_id)
     
@@ -1204,6 +1453,7 @@ def arcade_number_runner(request, profile_id):
         'high_score': high_score,
     })
 
+@child_access_required
 def arcade_fireworks(request, profile_id):
     profile = get_object_or_404(Profile, id=profile_id)
     hs = ArcadeHighScore.objects.filter(child=profile, game_key='star_fireworks').first()
@@ -1213,6 +1463,7 @@ def arcade_fireworks(request, profile_id):
         'high_score': hs.score if hs else 0,
     })
 
+@child_access_required
 def arcade_number_jump(request, profile_id):
     profile = get_object_or_404(Profile, id=profile_id)
     hs = ArcadeHighScore.objects.filter(child=profile, game_key='number_jump').first()
@@ -1241,6 +1492,7 @@ def update_notifications(request):
     return redirect('management_hub')
 
 # --- Child Practice View ---
+@child_access_required
 def sight_word_practice(request, profile_id):
     profile = get_object_or_404(Profile, id=profile_id, user_type='child')
     
@@ -1286,6 +1538,7 @@ def import_sight_words(request):
     return redirect('management_hub')
 
 # --- Child Spelling Practice View ---
+@child_access_required
 def spelling_practice(request, profile_id):
     profile = get_object_or_404(Profile, id=profile_id, user_type='child')
 
@@ -1315,6 +1568,7 @@ def spelling_practice(request, profile_id):
 
 
 @require_POST
+@child_access_required
 def record_spelling_result(request, profile_id):
     """Record one correct or incorrect attempt for a child's spelling word."""
     profile = get_object_or_404(Profile, id=profile_id, user_type='child')

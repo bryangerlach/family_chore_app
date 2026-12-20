@@ -1,0 +1,38 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>{{ profile.name }}'s PIN Login</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+</head>
+<body class="bg-slate-900 min-h-screen flex flex-col justify-center items-center text-slate-100 p-4">
+    <div class="max-w-md w-full bg-slate-800 border border-slate-700 rounded-2xl shadow-xl p-8 text-center">
+        <div class="text-6xl mb-3">{{ profile.emoji }}</div>
+        <h2 class="text-3xl font-bold mb-2 text-amber-400">Hi, {{ profile.name }}!</h2>
+        <p class="text-slate-400 mb-6 text-sm">Enter your PIN to open your tasks.</p>
+
+        {% if error %}
+            <div class="bg-red-900/50 border border-red-500 text-red-200 text-sm p-3 rounded-lg mb-4">
+                {{ error }}
+            </div>
+        {% endif %}
+
+        {% if has_pin %}
+            <form action="{% url 'child_login' profile.id %}" method="POST" class="space-y-4">
+                {% csrf_token %}
+                <input type="password" name="pin" inputmode="numeric" pattern="[0-9]*" placeholder="••••" maxlength="4" autofocus required class="w-full text-center tracking-widest text-2xl bg-slate-700 border border-slate-600 rounded-xl px-4 py-3 text-white focus:outline-none focus:border-amber-500">
+                <button type="submit" class="w-full bg-amber-500 hover:bg-amber-600 text-slate-950 font-bold py-3 rounded-xl shadow transition text-lg">
+                    Open My Tasks
+                </button>
+            </form>
+        {% endif %}
+
+        <div class="mt-6 pt-6 border-t border-slate-700">
+            <a href="{% url 'profile_list' %}" class="text-sm font-medium text-slate-400 hover:text-slate-200">
+                ← Back to Profiles
+            </a>
+        </div>
+    </div>
+</body>
+</html>
